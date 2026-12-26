@@ -74,6 +74,9 @@ final class CaptureWorker {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
                 if self.currentInput?.device.uniqueID == device.uniqueID {
+                    if !self.session.isRunning {
+                        self.session.startRunning()
+                    }
                     continuation.resume()
                     return
                 }
@@ -130,6 +133,11 @@ final class CaptureWorker {
                     AVVideoCodecKey: AVVideoCodecType.jpeg
                 ])
                 settings.photoQualityPrioritization = .quality
+                if #available(iOS 18.0, *) {
+                    if self.photoOutput.isShutterSoundSuppressionSupported {
+                        settings.isShutterSoundSuppressionEnabled = true
+                    }
+                }
                 let settingsID = settings.uniqueID
 
                 if self.photoOutput.connection(with: .video) == nil {
@@ -151,10 +159,13 @@ final class CaptureWorker {
         }
     }
 
-    func stopRunning() {
-        queue.async {
-            if self.session.isRunning {
-                self.session.stopRunning()
+    func stopRunning() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                if self.session.isRunning {
+                    self.session.stopRunning()
+                }
+                continuation.resume()
             }
         }
     }
@@ -181,6 +192,7 @@ final class CameraController: ObservableObject {
     private var captureTask: Task<Void, Never>?
     private var lensDirectories: [Lens: URL] = [:]
     private var sessionID = ""
+    private var appIsActive = true
 
     static func discoverLenses() -> [LensInfo] {
         let discovery = AVCaptureDevice.DiscoverySession(
@@ -227,6 +239,45 @@ final class CameraController: ObservableObject {
             statusMessage = "相机就绪：\(lenses.map(\.name).joined(separator: " / "))"
         } catch {
             statusMessage = "相机初始化失败：\(error.localizedDescription)"
+        }
+    }
+
+    func selectPreviewLens(_ lens: Lens) async {
+        guard !isCapturing, !isProcessing else { return }
+        guard let info = availableLenses.first(where: { $0.lens == lens }) else { return }
+        do {
+            try await worker.switchTo(device: info.device)
+            currentLens = lens
+            statusMessage = "预览：\(lens.title)（\(info.name)）"
+        } catch {
+            statusMessage = "切换预览镜头失败：\(error.localizedDescription)"
+        }
+    }
+
+    func suspendCamera() async {
+        appIsActive = false
+        if isCapturing {
+            captureTask?.cancel()
+            _ = await captureTask?.value
+            captureTask = nil
+            isCapturing = false
+            statusMessage = "已进入后台：拍摄已停止，摄像头已关闭，原始照片已保留。"
+        }
+        await worker.stopRunning()
+    }
+
+    func resumePreview() async {
+        appIsActive = true
+        guard prepared, !isCapturing, !isProcessing else { return }
+        guard let info = availableLenses.first(where: { $0.lens == currentLens }) ?? availableLenses.first else {
+            return
+        }
+        do {
+            try await worker.switchTo(device: info.device)
+            currentLens = info.lens
+            statusMessage = "预览：\(info.lens.title)（\(info.name)）"
+        } catch {
+            statusMessage = "恢复相机预览失败：\(error.localizedDescription)"
         }
     }
 
@@ -313,6 +364,7 @@ final class CameraController: ObservableObject {
         isCapturing = false
 
         guard let directory = sessionDirectory else { return }
+        await worker.stopRunning()
         isProcessing = true
         renderProgress = 0
         statusMessage = "正在合成 3 个视角的延时视频…"
@@ -347,6 +399,14 @@ final class CameraController: ObservableObject {
             statusMessage = "没有可合成的画面"
         } else {
             statusMessage = "已生成 \(results.count) 段延时视频"
+        }
+        if appIsActive {
+            await resumePreview()
+            if results.isEmpty {
+                statusMessage = "没有可合成的画面"
+            } else {
+                statusMessage = "已生成 \(results.count) 段延时视频"
+            }
         }
     }
 

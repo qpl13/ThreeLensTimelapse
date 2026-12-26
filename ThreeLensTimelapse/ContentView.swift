@@ -3,6 +3,7 @@ import AVFoundation
 
 struct ContentView: View {
     @StateObject private var controller = CameraController()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var intervalText = "5"
 
     private var parsedInterval: Double? {
@@ -33,6 +34,13 @@ struct ContentView: View {
             .task {
                 await controller.prepare()
             }
+            .onChange(of: scenePhase) { _, newPhase in
+                if newPhase == .active {
+                    Task { await controller.resumePreview() }
+                } else {
+                    Task { await controller.suspendCamera() }
+                }
+            }
         }
     }
 
@@ -58,32 +66,54 @@ struct ContentView: View {
     }
 
     private var lensRow: some View {
-        HStack(spacing: 10) {
-            ForEach(Lens.allCases) { lens in
-                VStack(spacing: 6) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 10)
-                            .fill(Color(.secondarySystemBackground))
-                        if let image = controller.latestImages[lens.rawValue] {
-                            Image(uiImage: image)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Image(systemName: "camera")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                ForEach(Lens.allCases) { lens in
+                    Button {
+                        Task { await controller.selectPreviewLens(lens) }
+                    } label: {
+                        VStack(spacing: 6) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 10)
+                                    .fill(Color(.secondarySystemBackground))
+                                if let image = controller.latestImages[lens.rawValue] {
+                                    Image(uiImage: image)
+                                        .resizable()
+                                        .scaledToFill()
+                                } else {
+                                    Image(systemName: "camera")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .frame(height: 84)
+                            .clipped()
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10)
+                                    .stroke(
+                                        controller.currentLens == lens && !controller.isCapturing ? Color.accentColor : Color.clear,
+                                        lineWidth: 2
+                                    )
+                            )
+
+                            Text(lens.title)
+                                .font(.caption.bold())
+                            Text("\(controller.counts[lens.rawValue]) 张")
+                                .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(height: 84)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                    Text(lens.title)
-                        .font(.caption.bold())
-                    Text("\(controller.counts[lens.rawValue]) 张")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .disabled(controller.isCapturing || controller.isProcessing)
+                    .frame(maxWidth: .infinity)
                 }
-                .frame(maxWidth: .infinity)
+            }
+
+            if !controller.isCapturing && !controller.isProcessing {
+                Text("未拍摄时点按三个窗口可切换预览镜头，方便构图。")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }
